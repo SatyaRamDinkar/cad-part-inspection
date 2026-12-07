@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 import sys
 
+from src.geometry_checker import check_part_geometry, save_geometry_summary
 from src.loader import discover_test_cases, load_images, load_part_map
 from src.matcher import (
     MATCH_THRESHOLD,
@@ -36,6 +37,11 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=MATCH_THRESHOLD,
         help=f"Match score threshold (default: {MATCH_THRESHOLD}).",
+    )
+    parser.add_argument(
+        "--check_geometry",
+        action="store_true",
+        help="Run Problem Statement 2 location & dimension verification on PRESENT parts.",
     )
     return parser.parse_args()
 
@@ -75,6 +81,11 @@ def main() -> int:
                     args.output_dir, prefix, cad_img, mask_img, real_img, H, results
                 )
                 save_and_print_summary(args.output_dir, prefix, results)
+                if args.check_geometry:
+                    geo_results = check_part_geometry(mask_img, real_img, H, results)
+                    save_geometry_summary(args.output_dir, prefix, geo_results)
+                    ok_cnt = sum(1 for g in geo_results if g.geometry_status == "OK")
+                    print(f"  Geometry check (PS2): {ok_cnt}/{len(geo_results)} PRESENT parts OK.")
             except Exception as exc:
                 print(f"  [ERROR] Failed processing {prefix}: {exc}")
                 failures.append((prefix, str(exc)))
