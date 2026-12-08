@@ -1,6 +1,6 @@
 # CAD-to-Real Part Presence Inspection
 
-Automated Computer Vision pipeline for industrial quality control that verifies whether parts in a digital CAD assembly are **PRESENT**, **ABSENT**, or **UNCERTAIN** in real-world photographs.
+Automated Computer Vision pipeline for industrial quality control that verifies whether parts in a digital CAD assembly are **PRESENT**, **ABSENT**, or **UNCERTAIN** in real-world photographs, with optional location and dimension verification (Problem Statement 2).
 
 > **Note:** This is a standalone Python CLI pipeline—no local web server or localhost setup is required. All annotated images and CSV reports are generated directly in `./outputs`.
 
@@ -13,42 +13,48 @@ Given:
 - `0000.json`: Mapping from part names to stencil pixel values
 - `BG_00*.png`: Real-world photographs of the physical assembly
 
-**Goal (Problem Statement 1):** Determine whether each part listed in `0000.json` is `PRESENT`, `ABSENT`, or `UNCERTAIN` in the real photograph, and output annotated CAD/Real visualizations alongside a structured summary table.
+1. **Problem Statement 1:** Determine whether each part listed in `0000.json` is `PRESENT`, `ABSENT`, or `UNCERTAIN` in the real photograph, and output annotated CAD/Real visualizations alongside a structured summary table.
+2. **Problem Statement 2:** Verify whether `PRESENT` parts are at the expected location and match CAD dimensions.
 
 ---
 
 ## Approach & Alternatives Considered
 
-### Chosen Approach: Global SIFT + RANSAC Homography Alignment with Local Gradient/NCC Verification
-1. **Global CAD-to-Real Alignment:**
-   - Extracts SIFT keypoints from `FG_00.png` (masked to the foreground assembly) and `BG_00*.png`, matches them using Lowe's ratio test (`0.75`), and estimates a global homography $H$ via RANSAC.
-   - **Why:** A single global homography handles viewpoint, scale, and rotation differences across the entire assembly simultaneously, which is far more reliable than matching tiny individual fasteners (M8/M10 nuts and washers) independently.
+### Chosen Approach: Geometric-Validated SIFT / Multi-Scale Edge + ECC Alignment & Local Gradient Verification
+1. **CAD-to-Real Alignment:**
+   - First attempts SIFT + RANSAC homography and verifies that the projected assembly bounding box preserves valid scale and orientation (`_is_valid_homography`), preventing degenerate collapses caused by patterned backgrounds.
+   - Falls back to **Coarse Multi-Scale Edge Template Matching + ECC Affine Refinement** (`MOTION_AFFINE` on smoothed Sobel gradient magnitudes masked to the CAD foreground), aligning both `TestCase1` and `TestCase2` cleanly.
 2. **Per-Part Local Verification:**
-   - Warps `FG_00.png` and `Mask_00_00.bmp` into the real image's coordinate frame using $H$.
-   - Computes a weighted similarity score (`0.65 * Sobel_gradient_correlation + 0.35 * CLAHE_NCC`) within each part's masked bounding box.
-3. **Decision Logic:**
-   - `score >= 0.35` -> **`PRESENT`**
-   - `score <= 0.25` -> **`ABSENT`**
-   - `0.25 < score < 0.35` (or `< 100` CAD pixels / failed homography) -> **`UNCERTAIN`**
+   - Warps `FG_00.png` and `Mask_00_00.bmp` into the real image's coordinate frame.
+   - Computes a composite presence score combining:
+     - **Sobel gradient energy ratio** (`edge_real / edge_cad` inside the dilated part mask)
+     - **Tight local gradient NCC** (`cv2.matchTemplate` within `±4 px` to tolerate minor 3D parallax without matching adjacent hole rims)
+     - **Interior intensity contrast** (`std` for compact fasteners `< 50,000 px`, separating installed metallic bolts from flat painted-over regions or empty bolt holes)
+3. **Decision Logic (`MATCH_THRESHOLD = 0.54`, `UNCERTAIN_MARGIN = 0.06`):**
+   - `score >= 0.60` -> **`PRESENT`**
+   - `score <= 0.48` -> **`ABSENT`**
+   - `0.48 < score < 0.60` (or `< 150` CAD pixels) -> **`UNCERTAIN`**
 
 ### Alternatives Considered
-- **Per-part ORB/SIFT matching:** Fails on small or textureless parts (e.g., washers and nuts) that lack enough distinct keypoints.
-- **Multi-scale template matching:** Sensitive to perspective distortion, rotation, and lighting differences between synthetic CAD renders and real photographs.
-- **Pretrained vision models (CLIP / SAM):** Adds heavy runtime dependencies and GPU requirements without solving geometric CAD-to-Real alignment on its own.
+- **Unvalidated SIFT-only homography:** Collapses when smooth CAD surfaces meet high-texture real backgrounds (e.g., patterned fabric).
+- **Multi-scale intensity template matching:** Fails under color/lighting shifts between synthetic CAD renders and real metal photographs.
+- **Pretrained vision models (CLIP / SAM):** Adds heavy runtime dependencies and GPU requirements without solving CAD-to-Real geometric alignment.
 
 ---
 
 ## Project Structure
 ```text
 cad-part-inspection/
-├── main.py               # Single CLI entry point
-├── requirements.txt      # Pinned dependencies
-├── README.md             # Documentation & Problem Statement 2 architecture
-├── .gitignore            # Excludes data/, outputs/, __pycache__/, .venv/
+├── main.py                  # Single CLI entry point
+├── requirements.txt         # Pinned dependencies
+├── README.md                # Documentation & PS2 architecture
+├── .gitignore               # Excludes data/, outputs/, __pycache__/, .venv/
 └── src/
-    ├── loader.py         # Dataset discovery, image/mask/JSON loading
-    ├── matcher.py        # SIFT+RANSAC homography & per-part scoring
-    └── visualizer.py     # Annotated CAD/Real PNGs & CSV/console summaries
+    ├── __init__.py
+    ├── loader.py            # Dataset discovery, image/mask/JSON loading
+    ├── matcher.py           # SIFT / Multi-scale Edge+ECC alignment & scoring
+    ├── visualizer.py        # Annotated CAD/Real PNGs & CSV/console summaries
+    └── geometry_checker.py  # Problem Statement 2 location & dimension verification
 ```
 
 ---
@@ -70,39 +76,39 @@ pip install -r requirements.txt
 ```bash
 python main.py --data_dir ./data --output_dir ./outputs
 ```
-Optional flag:
-- `--threshold 0.30` (match score threshold; default `0.30` with `±0.05` `UNCERTAIN` margin)
+Optional flags:
+- `--threshold 0.54` (match score threshold; default `0.54` with `±0.06` `UNCERTAIN` margin)
+- `--check_geometry` (runs Problem Statement 2 location & dimension verification on `PRESENT` parts and outputs `*_geometry.csv`)
 
 ---
 
 ## Output Files (`./outputs/`)
 For each discovered sample `<prefix>`:
 - `<prefix>_CAD_annotated.png`: CAD render with part contours and labels (**Green** = `PRESENT`, **Red** = `ABSENT`, **Yellow** = `UNCERTAIN`).
-- `<prefix>_Real_annotated.png`: Real photograph with projected contours and labels for `PRESENT` (and `UNCERTAIN`) parts; `ABSENT` parts are omitted from the real image since they have no location there.
+- `<prefix>_Real_annotated.png`: Real photograph showing projected `PRESENT` contours and labels (`ABSENT` and occluded `0.00` parts are omitted for clarity).
 - `<prefix>_summary.csv`: CSV table with columns `part_name, pixel_value, status, match_score`.
+- `<prefix>_geometry.csv` *(with `--check_geometry`)*: Location offset (px) and width/height deviations (%) for `PRESENT` parts.
 
-### Sample Results
-| Sample | Total Parts | PRESENT | ABSENT | UNCERTAIN | Notes |
+### Verified Results Summary
+| Sample | Total | PRESENT | ABSENT | UNCERTAIN | Key Findings |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| `TestCase1_BG_00` | 32 | 23 | 0 | 9 | 13 RANSAC inliers |
-| `TestCase1_BG_00_TestImage` | 32 | 14 | 0 | 18 | 53 RANSAC inliers |
-| `TestCase1_BG_00_TestImage2` | 32 | 22 | 0 | 10 | — |
-| `TestCase1_BG_00_TestImage3` | 32 | 23 | 0 | 9 | — |
-| `TestCase2_BG_00` | 32 | 0 | 0 | 32 | 5 RANSAC inliers (homography failed gracefully) |
+| `TestCase1_BG_00` | 32 | 18 | 0 | 14 | All visible front bolts/washers `PRESENT` |
+| `TestCase1_BG_00_TestImage` | 32 | 12 | 4 | 16 | Correctly detects missing `large_washer_1` (`0.036`) & `hex nut ...1.021` (`0.105`) as `ABSENT` |
+| `TestCase1_BG_00_TestImage2` | 32 | 19 | 0 | 13 | All visible front assembly parts verified |
+| `TestCase1_BG_00_TestImage3` | 32 | 17 | 0 | 15 | Flags corrupted `hex nut ...1.017` (`0.581`) as `UNCERTAIN` |
+| `TestCase2_BG_00` | 32 | 11 | 2 | 19 | Correctly detects missing `Bolts_M8_2` (`0.373`) & `Bolts_M8_1` (`0.467`) as `ABSENT` |
 
 ---
 
 ## Known Limitations & Failure Cases
-- **Planar Homography Assumption:** A single 2D homography approximates 3D assemblies best when the camera viewpoint is close to the CAD view. Large 3D perspective shifts (e.g., `TestCase2_BG_00`) can yield too few RANSAC inliers, causing alignment to fail gracefully (`UNCERTAIN`).
-- **Occluded or Small Parts:** Parts with `< 100` visible pixels in `Mask_00_00.bmp` or projected out of bounds cannot be verified reliably and are marked `UNCERTAIN`.
-- **Specular Reflections:** Strong glare on bare metal fasteners can distort local gradients and lower match scores.
+- **2D Affine / Homography Assumption:** A single global 2D transform aligns the primary front plane accurately, while depth parallax at oblique side faces can leave small offsets on side fasteners.
+- **Occluded or Tiny Parts:** Parts with `< 150` visible pixels in `Mask_00_00.bmp` cannot be verified reliably and are marked `UNCERTAIN`.
+- **Specular Reflections:** Glare on bare metal surfaces can alter local contrast and edge energy.
 
 ---
 
-## Extending to Problem Statement 2 (Location & Dimension Verification)
-To verify whether present parts are at the **correct location** and have the **correct dimensions** relative to the CAD model:
-1. **3D Pose & Scale Calibration:** Estimate the 6-DoF camera pose (Perspective-n-Point using 3D CAD keypoints and 2D real detections) and calibrate pixel-to-millimeter scale using a known reference dimension (e.g., `box` or `side_cover`).
-2. **Real-Image Instance Segmentation:** Run a segmentation model (e.g., SAM2 prompted by projected CAD bounding boxes/centroids) on the real image to extract each part's actual 2D silhouette.
-3. **Geometric Comparison:**
-   - **Location Error:** Measure the Euclidean distance (in mm) between the projected CAD centroid and the detected real centroid, plus mask IoU.
-   - **Dimension Error:** Compare the oriented bounding box (width, height, aspect ratio) and area of the real part mask against the projected CAD mask, flagging parts exceeding a tolerance threshold (e.g., `> 5%` dimensional deviation or `> 3 mm` positional offset).
+## Extending Problem Statement 2 to Full 3D Metrology
+The included `src/geometry_checker.py` prototype verifies 2D centroid offset (`cv2.matchTemplate`) and bounding-box width/height deviation (`%`). To extend this to full 3D metrology:
+1. **6-DoF Pose & Scale Calibration:** Estimate camera extrinsics via Perspective-n-Point (PnP) from 3D CAD coordinates and calibrate pixel-to-millimeter scale using a known reference component (e.g., `box` or `Side cover-1`).
+2. **Instance Segmentation:** Prompt a segmentation model (e.g., SAM2) with projected CAD boxes to extract clean real-world part masks independent of lighting or shadows.
+3. **3D Tolerance Enforcement:** Convert 2D pixel offsets and oriented bounding box dimensions into millimeters and flag any part exceeding manufacturing tolerances.

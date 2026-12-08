@@ -62,11 +62,11 @@ def main() -> int:
                 cad_img, mask_img, real_img = load_images(
                     case.cad_path, case.mask_path, real_path
                 )
-                H, inliers = compute_cad_to_real_homography(cad_img, mask_img, real_img)
+                H, align_info = compute_cad_to_real_homography(cad_img, mask_img, real_img)
                 if H is None:
-                    print(f"  [WARNING] Homography failed for {prefix} (inliers={inliers}).")
+                    print(f"  [WARNING] Alignment failed for {prefix} ({align_info}).")
                 else:
-                    print(f"  Homography estimated with {inliers} RANSAC inliers.")
+                    print(f"  Alignment succeeded via {align_info}.")
 
                 results = verify_parts(
                     cad_img,
@@ -82,7 +82,7 @@ def main() -> int:
                 )
                 save_and_print_summary(args.output_dir, prefix, results)
                 if args.check_geometry:
-                    geo_results = check_part_geometry(mask_img, real_img, H, results)
+                    geo_results = check_part_geometry(cad_img, mask_img, real_img, H, results)
                     save_geometry_summary(args.output_dir, prefix, geo_results)
                     ok_cnt = sum(1 for g in geo_results if g.geometry_status == "OK")
                     print(f"  Geometry check (PS2): {ok_cnt}/{len(geo_results)} PRESENT parts OK.")

@@ -21,13 +21,15 @@ def _draw_annotations(
     mask: np.ndarray,
     results: List[PartMatchResult],
     title: str,
-    skip_absent: bool = False,
+    real_view: bool = False,
 ) -> np.ndarray:
     """Overlay part contours, labels, and a legend onto `image`."""
     annotated = image.copy()
 
     for res in results:
-        if skip_absent and res.status == "ABSENT":
+        if real_view and (
+            res.status == "ABSENT" or (res.status == "UNCERTAIN" and res.score == 0.0)
+        ):
             continue
         part_mask = (mask == res.stencil_value).astype(np.uint8)
         if np.count_nonzero(part_mask) == 0:
@@ -61,16 +63,20 @@ def _draw_annotations(
             lineType=cv2.LINE_AA,
         )
 
-    # Legend banner
-    cv2.rectangle(annotated, (10, 10), (540, 55), (20, 20, 20), -1)
+    # Legend banner (scaled to image width for readability on 4K images)
+    legend_text = f"{title} | GREEN=PRESENT  RED=ABSENT  YELLOW=UNCERTAIN"
+    font_scale = max(0.75, image.shape[1] / 2800.0)
+    thickness = max(2, int(round(font_scale * 2)))
+    (tw, th), _ = cv2.getTextSize(legend_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
+    cv2.rectangle(annotated, (12, 12), (36 + tw, 34 + th), (20, 20, 20), -1)
     cv2.putText(
         annotated,
-        f"{title} | GREEN=PRESENT  RED=ABSENT  YELLOW=UNCERTAIN",
-        (20, 40),
+        legend_text,
+        (24, 24 + th),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.55,
+        font_scale,
         (255, 255, 255),
-        1,
+        thickness,
         cv2.LINE_AA,
     )
     return annotated
@@ -99,7 +105,7 @@ def save_visual_outputs(
         warped_mask = np.zeros(real_img.shape[:2], dtype=np.uint8)
 
     real_annotated = _draw_annotations(
-        real_img, warped_mask, results, f"{prefix} - Real", skip_absent=True
+        real_img, warped_mask, results, f"{prefix} - Real", real_view=True
     )
     real_out = output_dir / f"{prefix}_Real_annotated.png"
     cv2.imwrite(str(real_out), real_annotated)
