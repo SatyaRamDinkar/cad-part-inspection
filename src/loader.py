@@ -28,6 +28,16 @@ class TestCase:
     real_paths: List[Path]
 
 
+def _find_real_images(folder: Path, prefix: str = "BG_00") -> List[Path]:
+    """Find real images matching `prefix` across common image extensions."""
+    paths: List[Path] = []
+    for ext in ("*.png", "*.jpg", "*.jpeg", "*.bmp"):
+        paths.extend(folder.glob(f"{prefix}{ext[1:]}"))
+        paths.extend(folder.glob(f"{prefix}_*{ext[1:]}"))
+    # Deduplicate while preserving deterministic order
+    return sorted(set(paths))
+
+
 def discover_test_cases(data_dir: Path) -> List[TestCase]:
     """Discover all valid test cases in `data_dir` and its immediate subdirectories."""
     if not data_dir.exists() or not data_dir.is_dir():
@@ -37,10 +47,11 @@ def discover_test_cases(data_dir: Path) -> List[TestCase]:
     cases: List[TestCase] = []
 
     for folder in candidate_dirs:
+        # Layout 1: FG_00.png / Mask_00_00.bmp / 0000.json / BG_00*.png
         cad_path = folder / "FG_00.png"
         mask_path = folder / "Mask_00_00.bmp"
         json_path = folder / "0000.json"
-        real_paths = sorted(folder.glob("BG_00*.png"))
+        real_paths = _find_real_images(folder, "BG_00")
 
         if cad_path.exists() and mask_path.exists() and json_path.exists() and real_paths:
             case_name = "TestCase1" if folder == data_dir else folder.name
@@ -53,30 +64,59 @@ def discover_test_cases(data_dir: Path) -> List[TestCase]:
                     real_paths=real_paths,
                 )
             )
+            continue
+
+        # Layout 2: <name>_CAD.png / <name>_Mask.png / <name>_PartNamesToPixelMap.json / <name>_Real.*
+        for jpath in sorted(folder.glob("*_PartNamesToPixelMap.json")):
+            prefix = jpath.name[: -len("_PartNamesToPixelMap.json")]
+            cpath = folder / f"{prefix}_CAD.png"
+            mpath = folder / f"{prefix}_Mask.png"
+            rpaths = sorted(
+                p for ext in ("jpeg", "jpg", "png") for p in [folder / f"{prefix}_Real.{ext}"] if p.exists()
+            )
+            if cpath.exists() and mpath.exists() and rpaths:
+                cases.append(
+                    TestCase(
+                        case_name=prefix,
+                        cad_path=cpath,
+                        mask_path=mpath,
+                        json_path=jpath,
+                        real_paths=rpaths,
+                    )
+                )
 
     if not cases:
-        raise FileNotFoundError(
-            f"No valid test cases (FG_00.png, Mask_00_00.bmp, 0000.json, BG_00*.png) found in {data_dir}"
-        )
+        raise FileNotFoundError(f"No valid test cases found in {data_dir}")
     return cases
 
 
 def load_part_map(json_path: Path) -> List[PartInfo]:
-    """Load part names and stencil pixel values from `0000.json`."""
+    """Load part names and stencil pixel values from `0000.json` or PartNamesToPixelMap JSON."""
     with open(json_path, "r", encoding="utf-8") as f:
-        raw: Dict[str, List[dict]] = json.load(f)
+        raw: Dict[str, object] = json.load(f)
 
     if not raw:
         raise ValueError(f"Empty JSON file: {json_path}")
 
-    # Use the first key's list (handles mismatched keys like '0000_00.bmp' vs 'Mask_00_00.bmp')
-    entries = next(iter(raw.values()))
     parts: List[PartInfo] = []
-    for entry in entries:
-        name = str(entry.get("Name", "")).strip()
-        stencil = int(entry.get("StencilValue", -1))
-        if name and stencil >= 0:
-            parts.append(PartInfo(name=name, stencil_value=stencil))
+    first_val = next(iter(raw.values()))
+
+    if isinstance(first_val, list):
+        # Format: {"Mask_00_00.bmp": [{"NodeId": 0, "Name": "...", "StencilValue": 1}, ...]}
+        for entry in first_val:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("Name", "")).strip()
+            stencil = int(entry.get("StencilValue", -1))
+            if name and stencil >= 0:
+                parts.append(PartInfo(name=name, stencil_value=stencil))
+    else:
+        # Format: {"part_name": pixel_value, ...}
+        for name, stencil in raw.items():
+            clean_name = str(name).strip()
+            if clean_name and isinstance(stencil, (int, float)) and int(stencil) >= 0:
+                parts.append(PartInfo(name=clean_name, stencil_value=int(stencil)))
+
     return parts
 
 

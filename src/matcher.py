@@ -115,7 +115,10 @@ def _align_multiscale_edges_ecc(
     cad_edge_crop = (cad_edge_full * fg_dilated)[y1:y2, x1:x2]
 
     best_score, best_sc, best_rx, best_ry = -1.0, 1.0, float(x1), float(y1)
-    for sc in np.linspace(0.85, 1.30, 31):
+    h_cad, w_cad = cad_img.shape[:2]
+    h_real, w_real = real_img.shape[:2]
+    base_scale = min(w_real / max(w_cad, 1), h_real / max(h_cad, 1))
+    for sc in base_scale * np.linspace(0.85, 1.30, 31):
         tw = int((x2 - x1) * ds * sc)
         th = int((y2 - y1) * ds * sc)
         if tw >= real_edge_ds.shape[1] or th >= real_edge_ds.shape[0] or tw < 20 or th < 20:

@@ -55,6 +55,8 @@ cad-part-inspection/
     ├── matcher.py           # SIFT / Multi-scale Edge+ECC alignment & scoring
     ├── visualizer.py        # Annotated CAD/Real PNGs & CSV/console summaries
     └── geometry_checker.py  # Problem Statement 2 location & dimension verification
+└── tests/
+    └── test_pipeline.py     # Unit & synthetic pipeline tests
 ```
 
 ---
@@ -79,6 +81,11 @@ python main.py --data_dir ./data --output_dir ./outputs
 Optional flags:
 - `--threshold 0.54` (match score threshold; default `0.54` with `±0.06` `UNCERTAIN` margin)
 - `--check_geometry` (runs Problem Statement 2 location & dimension verification on `PRESENT` parts and outputs `*_geometry.csv`)
+
+### 3. Run Unit Tests
+```bash
+python -m unittest discover -s tests -v
+```
 
 ---
 
